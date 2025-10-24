@@ -52,6 +52,42 @@ resource "docker_container" "traefik" {
   }
 }
 
+# Landing page container (no ORACLE_KEY set)
+resource "docker_container" "landing_page" {
+  name    = "oracle-landing"
+  image   = docker_image.oracle.name
+  restart = "always"
+  networks_advanced {
+    name = docker_network.oracle_net.name
+  }
+
+  # No ORACLE_KEY environment variable - will show landing page
+  env = []
+
+  labels {
+    label = "traefik.enable"
+    value = "true"
+  }
+  labels {
+    # Match root path only (not prefixes)
+    label = "traefik.http.routers.landing.rule"
+    value = "Path(`/`)"
+  }
+  labels {
+    label = "traefik.http.routers.landing.entrypoints"
+    value = "web"
+  }
+  labels {
+    # Higher priority to match before student paths
+    label = "traefik.http.routers.landing.priority"
+    value = "1"
+  }
+  labels {
+    label = "traefik.http.services.landing.loadbalancer.server.port"
+    value = "8000"
+  }
+}
+
 # --- THIS IS THE UPDATED RESOURCE ---
 resource "docker_container" "student_oracles" {
   # This loops over every student in your students.auto.tfvars.json

@@ -5,7 +5,7 @@ import logging
 from typing import Final, Dict, Any
 
 from fastapi import FastAPI, Form, HTTPException, Request
-from fastapi.responses import HTMLResponse
+from fastapi.responses import HTMLResponse, RedirectResponse
 from pydantic import BaseModel, Field, validator
 
 # --- Import modules from the same package ---
@@ -92,6 +92,52 @@ def render_form(message: str = "", plaintext: str = "") -> HTMLResponse:
     """
     return HTMLResponse(html)
 
+def render_landing_page(message: str = "", roll_number: str = "") -> HTMLResponse:
+    html = f"""
+    <!DOCTYPE html>
+    <html lang="en">
+    <head>
+        <meta charset="UTF-8" />
+        <title>DES Oracle - Student Login</title>
+        <style>
+            body {{ font-family: Arial, sans-serif; max-width: 520px; margin: 4rem auto; }}
+            form {{ display: flex; flex-direction: column; gap: 0.75rem; }}
+            label {{ font-weight: bold; }}
+            input[type="text"] {{ padding: 0.6rem; font-family: monospace; font-size: 1rem; }}
+            button {{ padding: 0.65rem; font-weight: bold; background: #1976d2; color: white; border: none; cursor: pointer; }}
+            button:hover {{ background: #1565c0; }}
+            .message {{ margin-top: 1rem; padding: 0.8rem; border-left: 4px solid #ccc; background: #f5f5f5; }}
+            .error {{ border-color: #c62828; background: #ffebee; }}
+            .info {{ margin-bottom: 1.5rem; padding: 1rem; background: #e3f2fd; border-left: 4px solid #1976d2; }}
+        </style>
+    </head>
+    <body>
+        <h1>4-Round DES Oracle</h1>
+        
+        <div class="info">
+            <p><strong>Welcome to the DES Oracle Assignment</strong></p>
+            <p>Enter your roll number to access your personalized oracle.</p>
+        </div>
+        
+        {message}
+
+        <form method="post" action="" novalidate>
+            <label for="roll_number">Roll Number</label>
+            <input type="text" id="roll_number" name="roll_number" value="{roll_number}" 
+                   placeholder="e.g., cs22btech11004" required />
+            <button type="submit">Access Oracle</button>
+        </form>
+        
+        <hr style="margin-top: 2rem; margin-bottom: 1rem;">
+        <p style="font-size: 0.85rem; color: #666;">
+            <strong>Note:</strong> Each student has a unique oracle with a different encryption key.
+            Make sure to use your assigned roll number.
+        </p>
+    </body>
+    </html>
+    """
+    return HTMLResponse(html)
+
 # --- Startup Event ---
 @app.on_event("startup")
 def startup() -> None:
@@ -110,38 +156,58 @@ def startup() -> None:
 # --- Web Form Routes ---
 @app.get("/", response_class=HTMLResponse, include_in_schema=False)
 def show_form() -> HTMLResponse:
-    # This now renders the form with the updated intro message
+    # If no settings loaded, show landing page for roll number entry
+    if settings is None:
+        return render_landing_page()
+    # Otherwise show the oracle form
     return render_form()
 
-@app.post("/", response_class=HTMLResponse, include_in_schema=False)
-def handle_form(plaintext: str = Form(...)) -> HTMLResponse:
+@app.post("/", include_in_schema=False)
+def handle_form(request: Request, plaintext: str = Form(None), roll_number: str = Form(None)):
+    # Landing page mode: redirect to roll number path
     if settings is None:
-         return render_form(message='<div class="message error">Oracle configuration error. Cannot encrypt.</div>')
-
+        if not roll_number:
+            return render_landing_page(message='<div class="message error">Please enter your roll number.</div>')
+        
+        # Clean and validate roll number format
+        roll_clean = roll_number.strip().lower()
+        if not roll_clean or not all(c.isalnum() for c in roll_clean):
+            return render_landing_page(
+                message='<div class="message error">Invalid roll number format. Use only letters and numbers.</div>',
+                roll_number=roll_number
+            )
+        
+        # Redirect to the student's oracle
+        return RedirectResponse(url=f"/{roll_clean}", status_code=303)
+    
+    # Oracle mode: handle encryption
+    if not plaintext:
+        return render_form(message='<div class="message error">Plaintext is required.</div>')
+    
     user_input = plaintext.strip()
     pt_clean = user_input.upper()
-    error_message = None # Store potential error message
+    error_message = None
 
-    if not pt_clean: error_message = '<div class="message error">Plaintext is required.</div>'
-    elif len(pt_clean) != PLAINTEXT_LEN: error_message = f'<div class="message error">Plaintext must be exactly {PLAINTEXT_LEN} hexadecimal characters.</div>'
-    elif any(ch not in "0123456789ABCDEF" for ch in pt_clean): error_message = '<div class="message error">Plaintext contains non-hex characters (allowed: 0-9, A-F).</div>'
+    if not pt_clean:
+        error_message = '<div class="message error">Plaintext is required.</div>'
+    elif len(pt_clean) != PLAINTEXT_LEN:
+        error_message = f'<div class="message error">Plaintext must be exactly {PLAINTEXT_LEN} hexadecimal characters.</div>'
+    elif any(ch not in "0123456789ABCDEF" for ch in pt_clean):
+        error_message = '<div class="message error">Plaintext contains non-hex characters (allowed: 0-9, A-F).</div>'
 
     if error_message:
-        return render_form(message=error_message, plaintext=pt_clean) # Show error, keep input
-    else:
-        try:
-            ciphertext = custom_DES.des_encrypt_hex(pt_clean, settings.oracle_key)
-            # Log successful encryption
-            pt_hash = hashlib.sha256(bytes.fromhex(pt_clean)).hexdigest()[:10]
-            logger.info(f"FORM Request - PT Hash: {pt_hash}, CT: {ciphertext}")
-            # Prepare success message
-            success_message = f'<div class="message cipher"><strong>Ciphertext:</strong> {ciphertext}</div>'
-            return render_form(message=success_message, plaintext="") # Show ciphertext, clear input
-        except Exception as e:
-            logger.exception(f"FORM Encryption failed for input {pt_clean}")
-            # Prepare generic error message for user
-            encryption_error_message = '<div class="message error">Encryption failed due to an internal error.</div>'
-            return render_form(message=encryption_error_message, plaintext=pt_clean) # Show error, keep input
+        return render_form(message=error_message, plaintext=pt_clean)
+    
+    try:
+        ciphertext = custom_DES.des_encrypt_hex(pt_clean, settings.oracle_key)
+        pt_hash = hashlib.sha256(bytes.fromhex(pt_clean)).hexdigest()[:10]
+        logger.info(f"FORM Request - PT Hash: {pt_hash}, CT: {ciphertext}")
+        success_message = f'<div class="message cipher"><strong>Ciphertext:</strong> {ciphertext}</div>'
+        return render_form(message=success_message, plaintext="")
+    except Exception as e:
+        logger.exception(f"FORM Encryption failed for input {pt_clean}")
+        encryption_error_message = '<div class="message error">Encryption failed due to an internal error.</div>'
+        return render_form(message=encryption_error_message, plaintext=pt_clean)
 
 # --- JSON API Endpoint ---
 @app.post("/api/encrypt", response_model=Dict[str, str])
