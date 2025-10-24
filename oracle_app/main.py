@@ -115,7 +115,7 @@ def render_landing_page(message: str = "", roll_number: str = "") -> HTMLRespons
         <h1>4-Round DES Oracle</h1>
         
         <div class="info">
-            <p><strong>Welcome to the DES Oracle Assignment</strong></p>
+            <p><strong>Welcome to the 4 round DES Assignment</strong></p>
             <p>Enter your roll number to access your personalized oracle.</p>
         </div>
         
@@ -131,7 +131,7 @@ def render_landing_page(message: str = "", roll_number: str = "") -> HTMLRespons
         <hr style="margin-top: 2rem; margin-bottom: 1rem;">
         <p style="font-size: 0.85rem; color: #666;">
             <strong>Note:</strong> Each student has a unique oracle with a different encryption key.
-            Make sure to use your assigned roll number.
+            Make sure to use your roll number.
         </p>
     </body>
     </html>
