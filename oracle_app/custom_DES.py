@@ -245,6 +245,18 @@ if __name__ == "__main__":
     key_hex = '3A5B7C9D2E4F6A'  # 14 hex chars = 56 bits
     plaintext_hex = '0123456789ABCDEF'  # 16 hex chars = 64 bits
 
+
+    key = '0110100110101100011011101001111110010101011001110101001101001111'
+    plaintext = '0110100110101100011011101001111110010101011001110101001101001111'
+
+    # Encrypt
+    ciphertext = des_encrypt(plaintext, key)
+    print("Ciphertext:", ciphertext)
+
+    # Decrypt
+    decrypted = des_decrypt(list(ciphertext), key)
+    print("Decrypted:", decrypted)
+
     print(f"Key (hex): {key_hex}")
     print(f"Plaintext (hex): {plaintext_hex}")
     
