@@ -1,4 +1,3 @@
-
 # Weakened S-boxes
 WEAK_S_BOXES = [
     # S1
