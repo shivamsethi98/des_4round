@@ -53,7 +53,7 @@ for index, row in df.iterrows():
     username = roll_number # This is the key for our map (e.g., "cs22btech11004")
     
     student_key = hmac.new(MASTER_SECRET, email.encode('utf-8'), hashlib.sha256).hexdigest()
-    oracle_key = student_key[:16].upper()
+    oracle_key = student_key[:14].upper()  # 14 hex characters = 56 bits
     
     # We now create a simpler object, with no subdomain
     student_configs[username] = {
@@ -65,7 +65,10 @@ with open(OUTPUT_FILE, 'w') as f:
     json.dump({"students": student_configs}, f, indent=2)
 
 print(f"\nSuccessfully generated {OUTPUT_FILE} for {len(student_configs)} students.")
-print(f"Example for '{username}':")
-print(f"  Email: {student_configs[username]['email']}")
-print(f"  Key: ...{student_configs[username]['key'][-4:]}")
+if student_configs:
+    # Get the last username for example
+    example_username = list(student_configs.keys())[-1]
+    print(f"Example for '{example_username}':")
+    print(f"  Email: {student_configs[example_username]['email']}")
+    print(f"  Key: ...{student_configs[example_username]['key'][-4:]}")
 

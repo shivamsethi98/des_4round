@@ -31,7 +31,7 @@ def get_settings() -> Settings:
     except KeyError as exc:
         raise RuntimeError(f"Missing required environment variable: {exc.args[0]}") from exc
 
-    if len(oracle_key) != 16 or any(ch not in "0123456789ABCDEFabcdef" for ch in oracle_key):
-        raise RuntimeError("ORACLE_KEY must be a 16-character hexadecimal string (64-bit key).")
+    if len(oracle_key) != 14 or any(ch not in "0123456789ABCDEFabcdef" for ch in oracle_key):
+        raise RuntimeError("ORACLE_KEY must be a 14-character hexadecimal string (56-bit key).")
 
     return Settings(oracle_key=oracle_key.upper())
