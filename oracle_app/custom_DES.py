@@ -217,11 +217,6 @@ def des_decrypt(block, key):
 
 # Hex wrapper for encryption (for use with hex inputs/outputs)
 def des_encrypt_hex(plaintext_hex: str, key_hex: str) -> str:
-    """
-    Encrypt a plaintext given as a 16-character hex string (64 bits)
-    using a key given as a 14-character hex string (56 bits).
-    Returns the ciphertext as a 16-character hex string.
-    """
     # Convert hex to binary
     plaintext_int = int(plaintext_hex, 16)
     plaintext_bin = list(to_bin(plaintext_int, 64))
@@ -246,11 +241,6 @@ def des_encrypt_hex(plaintext_hex: str, key_hex: str) -> str:
 
 # Hex wrapper for decryption
 def des_decrypt_hex(ciphertext_hex: str, key_hex: str) -> str:
-    """
-    Decrypt a ciphertext given as a 16-character hex string (64 bits)
-    using a key given as a 14-character hex string (56 bits).
-    Returns the plaintext as a 16-character hex string.
-    """
     # Convert hex to binary
     ciphertext_int = int(ciphertext_hex, 16)
     ciphertext_bin = list(to_bin(ciphertext_int, 64))
