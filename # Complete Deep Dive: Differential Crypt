@@ -1,0 +1,574 @@
+# Complete Deep Dive: Differential Cryptanalysis of 4-Round DES
+
+## Table of Contents
+1. [The Basics: What is Differential Cryptanalysis?](#basics)
+2. [Understanding DES Structure](#des-structure)
+3. [The Magic: How Differences Propagate](#differences)
+4. [Our Weapon: The Characteristic](#characteristic)
+5. [The Attack Strategy](#strategy)
+6. [Step-by-Step: What We Actually Did](#execution)
+7. [Why It Works: The Mathematics](#mathematics)
+8. [The Key Recovery Process](#recovery)
+
+---
+
+<a name="basics"></a>
+## 1. The Basics: What is Differential Cryptanalysis?
+
+### The Core Idea
+Instead of looking at individual plaintexts and ciphertexts, we look at **pairs** and how **differences** between them change through encryption.
+
+**Simple Analogy:**
+Imagine a black box that scrambles numbers. Instead of trying to figure out the scrambling by looking at individual numbers, you observe:
+- Input: Two numbers that differ by 5
+- Output: The scrambled versions differ by 13
+
+If this pattern happens consistently, you've learned something about the black box!
+
+### Why Differences?
+When you XOR the subkey with data: `(A ⊕ K) ⊕ (A* ⊕ K) = A ⊕ A*`
+
+**The key cancels out!** This means differences propagate through the cipher independent of the key, revealing structure we can exploit.
+
+---
+
+<a name="des-structure"></a>
+## 2. Understanding DES Structure
+
+### 4-Round DES Overview
+```
+Plaintext (64 bits)
+    ↓
+    Split into L0 (32 bits) | R0 (32 bits)
+    ↓
+┌─────────────────────────────────────┐
+│ ROUND 1                             │
+│   L1 = R0                           │
+│   R1 = L0 ⊕ F(R0, K1)              │
+└─────────────────────────────────────┘
+    ↓
+┌─────────────────────────────────────┐
+│ ROUND 2                             │
+│   L2 = R1                           │
+│   R2 = L1 ⊕ F(R1, K2)              │
+└─────────────────────────────────────┘
+    ↓
+┌─────────────────────────────────────┐
+│ ROUND 3                             │
+│   L3 = R2                           │
+│   R3 = L2 ⊕ F(R2, K3)              │
+└─────────────────────────────────────┘
+    ↓
+┌─────────────────────────────────────┐
+│ ROUND 4                             │
+│   L4 = R3                           │
+│   R4 = L3 ⊕ F(R3, K4)              │
+└─────────────────────────────────────┘
+    ↓
+Ciphertext = (R4, L4)  [no final swap in this implementation]
+```
+
+### The F-Function (The Heart of DES)
+```
+F(R, K):
+  1. Expand R from 32 bits to 48 bits using E table
+  2. XOR with round key K (48 bits)
+  3. Split into 8 chunks of 6 bits each
+  4. Pass each chunk through an S-box (6→4 bits)
+  5. Concatenate to get 32 bits
+  6. Permute using P table
+  7. Return 32 bits
+```
+
+**Key Point:** The S-boxes are the only **non-linear** part. Everything else (E, P, XOR) is linear, which is why differential analysis works!
+
+---
+
+<a name="differences"></a>
+## 3. The Magic: How Differences Propagate
+
+### XOR Differences
+We use XOR as our "difference" operator: `Δ = A ⊕ A*`
+
+**Why XOR?**
+- `(A ⊕ K) ⊕ (A* ⊕ K) = A ⊕ A*` (key cancels!)
+- XOR is its own inverse: `A ⊕ Δ = A*`
+- Symmetric: `A ⊕ A* = A* ⊕ A`
+
+### Propagation Through Linear Operations
+```
+If input difference is Δ_in:
+  E(A) ⊕ E(A*) = E(A ⊕ A*) = E(Δ_in)
+  P(A) ⊕ P(A*) = P(A ⊕ A*) = P(Δ_in)
+```
+**Linear operations preserve XOR differences in predictable ways!**
+
+### Propagation Through S-boxes (Non-linear)
+This is where it gets interesting:
+```
+S(A) ⊕ S(A*) ≠ S(A ⊕ A*)  (generally)
+```
+
+**Example with S-box S1:**
+```
+If input difference = 0b000001 (last bit differs)
+Then output difference could be:
+  - 0b0000 (probability 0/64)
+  - 0b0001 (probability 2/64)
+  - 0b0010 (probability 4/64)
+  - ... and so on
+```
+
+The **Differential Distribution Table (DDT)** shows all these probabilities!
+
+---
+
+<a name="characteristic"></a>
+## 4. Our Weapon: The Characteristic
+
+### What is a Characteristic?
+A **characteristic** is a predicted path of how a specific input difference propagates through multiple rounds.
+
+**Our Characteristic:**
+```
+P' = 0x2000000000000000  (one bit differs in leftmost position)
+
+Round 0 (Input):
+  L0' = 0x20000000  (one bit different)
+  R0' = 0x00000000  (no difference)
+
+Round 1:
+  L1' = R0' = 0x00000000
+  R1' = L0' ⊕ F(R0, K1)' ⊕ F(R0*, K1)'
+      = 0x20000000 ⊕ 0 ⊕ 0
+      = 0x20000000
+  
+  But wait! F(R0, K1) = F(R0*, K1) because R0' = 0!
+  So: R1' = 0x20000000 ⊕ 0 = 0x20000000
+
+After Round 1:
+  A' = L1' = 0x00000000  ← This is KEY!
+  a' = R1' = 0x20000000
+```
+
+**The Miracle:** Since `A' = 0`, in round 2, only ONE bit enters the F-function!
+
+### Round 2 Analysis
+```
+Input to F: A with difference A' = 0x00000000
+After E expansion: All zeros except... WAIT, NO!
+
+Actually: a' = 0x20000000 becomes the NEW input
+After E expansion of a': Only affects S-BOX 1 input!
+
+Result: In round 2, only S1 sees a non-zero input difference
+Therefore: B' (output of round 2 F-function) only has 
+           non-zero bits from S1's output!
+
+This means: 28 bits of B' (from S2-S8) are ZERO!
+```
+
+**Why This Matters:**
+```
+Round 4 equation: D' = a' ⊕ B' ⊕ T'_L
+
+Since a' = 0 (we'll see why):
+  D' = B' ⊕ T'_L
+
+Since 28 bits of B' are zero (from S2-S8):
+  D'[S2-S8 positions] = T'_L[corresponding positions]
+
+We KNOW T'_L from ciphertexts!
+Therefore: We KNOW what S-boxes S2-S8 should output in round 4!
+```
+
+---
+
+<a name="strategy"></a>
+## 5. The Attack Strategy
+
+### High-Level Plan
+```
+┌─────────────────────────────────────────┐
+│ 1. Generate Chosen Plaintext Pairs      │
+│    - Choose P and P* with P' = 0x2...  │
+│    - Query oracle for T and T*          │
+│    - Collect ~25 pairs                  │
+└─────────────────────────────────────────┘
+              ↓
+┌─────────────────────────────────────────┐
+│ 2. Recover 42 bits of K4                │
+│    - For each S-box S2-S8:              │
+│      * Try all 64 possible 6-bit keys   │
+│      * Test equation for each pair      │
+│      * Key matching ALL pairs = correct │
+│    - Result: 7 × 6 = 42 bits            │
+└─────────────────────────────────────────┘
+              ↓
+┌─────────────────────────────────────────┐
+│ 3. Brute Force Remaining 14 Bits        │
+│    - Map K4 bits to master key          │
+│    - Identify 14 unknown bits           │
+│    - Try all 2^14 = 16,384 combinations │
+│    - Test by encrypting known pair      │
+└─────────────────────────────────────────┘
+```
+
+### Why This Works
+1. **Probability 1 Characteristic**: Our chosen difference propagates predictably
+2. **Known Output XORs**: We can calculate expected S-box outputs
+3. **Equation Per Pair**: Each pair gives us an equation to test keys against
+4. **Voting**: Correct key satisfies ALL pairs, wrong keys satisfy maybe 1-2
+
+---
+
+<a name="execution"></a>
+## 6. Step-by-Step: What We Actually Did
+
+### Phase 1: Generate Differential Pairs (50 Oracle Queries)
+
+```python
+# Choose random plaintext P
+P = random 64-bit number
+
+# Create pair with specific difference
+P* = P ⊕ 0x2000000000000000
+
+# Query oracle
+T = encrypt(P)    # Oracle query 1
+T* = encrypt(P*)  # Oracle query 2
+
+# Store the pair
+pairs.append({
+    'P': P, 'P*': P*,
+    'T': T, 'T*': T*
+})
+
+# Repeat 25 times → 50 total queries
+```
+
+**Example from our attack:**
+```
+Pair 1:
+  P  = 224F365A5436915B
+  P* = 024F365A5436915B  (first bit differs)
+  T  = 8F583588FF643AB7
+  T* = AF583588FF643AB7
+```
+
+### Phase 2: Recover K4 Subkeys (The Clever Part!)
+
+**For each S-box (S2 through S8):**
+
+```python
+for sbox_index in [1, 2, 3, 4, 5, 6, 7]:  # Skip S1 (index 0)
+    
+    key_counts = {}  # Track which keys match how many pairs
+    
+    for each pair (P, P*, T, T*):
+        
+        # Extract the input to round 4 F-function
+        # T = (R4, L4) in our code
+        # L4 is the input to F-function
+        d = T[32:64]   # Right half
+        d* = T*[32:64]
+        
+        # Extract the output of round 4 F-function
+        # Using the equation: D' = B' ⊕ T'_R
+        # Since B'[S2-S8] = 0: D'[S2-S8] = T'_R[corresponding bits]
+        T_R = T[0:32]   # Left half
+        T_R* = T*[0:32]
+        T_R_prime = T_R ⊕ T_R*
+        
+        # Reverse P permutation to get S-box outputs
+        T_R_prime_before_P = P_inverse(T_R_prime)
+        
+        # Extract expected output for this S-box
+        expected_output_xor = T_R_prime_before_P[sbox_index*4 : sbox_index*4+4]
+        
+        # Expand d using E table
+        d_expanded = E(d)
+        d_star_expanded = E(d*)
+        
+        # Extract 6 bits for this S-box
+        d_sbox_input = d_expanded[sbox_index*6 : sbox_index*6+6]
+        d_star_sbox_input = d_star_expanded[sbox_index*6 : sbox_index*6+6]
+        
+        # Try all 64 possible subkeys
+        for subkey in range(64):
+            
+            # Apply subkey and look up S-box
+            input1 = d_sbox_input ⊕ subkey
+            input2 = d_star_sbox_input ⊕ subkey
+            
+            output1 = S_BOX[sbox_index][input1]
+            output2 = S_BOX[sbox_index][input2]
+            
+            # Check if output XOR matches expected
+            if (output1 ⊕ output2) == expected_output_xor:
+                key_counts[subkey] += 1
+        
+    # The correct key should match ALL pairs!
+    correct_key = key with count = number_of_pairs
+```
+
+**What Happened in Our Attack:**
+```
+S2: Tested all 64 keys against 25 pairs
+    Key 63 matched ALL 25 pairs ← Winner!
+    
+S3: Key 0 matched ALL 25 pairs ← Winner!
+S4: Key 15 matched ALL 25 pairs ← Winner!
+S5: Key 20 matched ALL 25 pairs ← Winner!
+S6: Key 14 matched ALL 25 pairs ← Winner!
+S7: Key 3 matched ALL 25 pairs ← Winner!
+S8: Key 12 matched ALL 25 pairs ← Winner!
+```
+
+**Result:** 42 bits of K4 recovered!
+```
+K4[6:12]   = 63 = 111111  (S2)
+K4[12:18]  = 0  = 000000  (S3)
+K4[18:24]  = 15 = 001111  (S4)
+K4[24:30]  = 20 = 010100  (S5)
+K4[30:36]  = 14 = 001110  (S6)
+K4[36:42]  = 3  = 000011  (S7)
+K4[42:48]  = 12 = 001100  (S8)
+```
+
+### Phase 3: Brute Force Remaining Bits
+
+**The Key Schedule Problem:**
+```
+Master Key (56 bits)
+    ↓ [PC1 permutation]
+56-bit key → Split into C0 (28 bits), D0 (28 bits)
+    ↓ [Left shifts]
+C1, D1 → C2, D2 → C3, D3 → C4, D4
+    ↓ [PC2 permutation selects 48 bits]
+K1 (48 bits), K2 (48 bits), K3 (48 bits), K4 (48 bits)
+```
+
+**Mapping K4 Back to Master Key:**
+
+We know 42 bits of K4 (bits 6-47). We need to find which bits of the 56-bit master key they came from.
+
+```python
+# For each K4 bit position
+for k4_bit in range(6, 48):  # Skip first 6 (S1)
+    
+    # PC2 tells us which (C4||D4) bit this came from
+    cd_position = PC2[k4_bit]
+    
+    # Reverse the 6 left shifts to get original C0/D0 position
+    if cd_position < 28:  # C half
+        c_original = (cd_position + 6) % 28
+        # PC1 tells us which master key bit this is
+        master_key_bit = PC1[c_original]
+    else:  # D half
+        d_original = ((cd_position - 28) + 6) % 28
+        master_key_bit = PC1[28 + d_original]
+    
+    # Now we know: K4[k4_bit] maps to MasterKey[master_key_bit]
+```
+
+**Result:**
+- Known: 42 bits of master key
+- Unknown: 14 bits (6 from S1 + 8 unmapped by PC2)
+
+**Brute Force:**
+```python
+for guess in range(2^14):  # 16,384 possibilities
+    
+    # Construct candidate key
+    candidate_key = known_42_bits + guess_for_14_bits
+    
+    # Test it: encrypt a known plaintext
+    test_ciphertext = encrypt(test_plaintext, candidate_key)
+    
+    # Check if it matches oracle's ciphertext
+    if test_ciphertext == oracle_ciphertext:
+        return candidate_key  # Found it!
+```
+
+**Our Result:**
+```
+Tested 15,609 keys before finding:
+Master Key = F45A150776E4B1 ✓
+```
+
+---
+
+<a name="mathematics"></a>
+## 7. Why It Works: The Mathematics
+
+### The Core Equation
+
+For round 4, the Feistel structure gives us:
+```
+R4 = L3 ⊕ F(R3, K4)
+R4* = L3* ⊕ F(R3*, K4)
+
+Taking XOR:
+R4' = R4 ⊕ R4*
+    = [L3 ⊕ F(R3, K4)] ⊕ [L3* ⊕ F(R3*, K4)]
+    = L3 ⊕ L3* ⊕ F(R3, K4) ⊕ F(R3*, K4)
+    = L3' ⊕ [F(R3, K4) ⊕ F(R3*, K4)]
+```
+
+### Expanding F-function
+
+```
+F(R, K) = P(S-boxes(E(R) ⊕ K))
+
+F(R3, K4) ⊕ F(R3*, K4)
+  = P(S(E(R3) ⊕ K4)) ⊕ P(S(E(R3*) ⊕ K4))
+  = P(S(E(R3) ⊕ K4) ⊕ S(E(R3*) ⊕ K4))
+```
+
+**Key Point:** The subkey K4 is inside the S-box, so it DOES NOT cancel out directly!
+
+### But We Can Test It!
+
+For a specific S-box Si:
+```
+Known:
+  - Input pair: E(R3)[i], E(R3*)[i]  (from ciphertext)
+  - Output XOR: Si_output_xor  (from D' = B' ⊕ T'_L)
+
+Unknown:
+  - Subkey: Ki
+
+Test:
+  Does S(E(R3)[i] ⊕ Ki) ⊕ S(E(R3*)[i] ⊕ Ki) = Si_output_xor?
+
+If yes for ALL pairs → Ki is correct!
+If no → wrong Ki
+```
+
+### Probability Analysis
+
+**With Probability-1 Characteristic:**
+- All pairs are "right pairs" (follow the characteristic)
+- Correct key: matches ALL pairs (probability 1)
+- Wrong key: matches 1 pair by chance (probability ≈ 1/16)
+- Wrong key matching 2 pairs: probability ≈ 1/256
+- Wrong key matching 25 pairs: probability ≈ 1/10^30 (impossible!)
+
+**This is why the correct key stands out so clearly!**
+
+---
+
+<a name="recovery"></a>
+## 8. The Key Recovery Process
+
+### Visual Summary
+
+```
+┌─────────────────────────────────────────────────┐
+│  INPUT: Oracle (Black Box)                      │
+│         Can only encrypt chosen plaintexts      │
+└─────────────────────────────────────────────────┘
+                    ↓
+┌─────────────────────────────────────────────────┐
+│  STEP 1: Generate 25 pairs with P' = 0x20...   │
+│          Cost: 50 oracle queries                │
+│          Time: ~30 seconds                      │
+└─────────────────────────────────────────────────┘
+                    ↓
+┌─────────────────────────────────────────────────┐
+│  STEP 2: For each S-box S2-S8:                 │
+│          • Try all 64 possible 6-bit keys       │
+│          • Test against all 25 pairs            │
+│          • Keep key matching all pairs          │
+│          Cost: 7 × 64 × 25 = 11,200 tests       │
+│          Time: instant                          │
+└─────────────────────────────────────────────────┘
+                    ↓
+┌─────────────────────────────────────────────────┐
+│  STEP 3: Map 42 K4 bits → master key           │
+│          • Reverse PC2 permutation              │
+│          • Reverse 6 left shifts                │
+│          • Reverse PC1 permutation              │
+│          Result: 42 known master key bits       │
+└─────────────────────────────────────────────────┘
+                    ↓
+┌─────────────────────────────────────────────────┐
+│  STEP 4: Brute force 14 unknown bits            │
+│          • Try all 2^14 = 16,384 combinations   │
+│          • Test each by encrypting known pair   │
+│          • Stop when ciphertext matches         │
+│          Cost: ~15,000 encryptions              │
+│          Time: ~2 minutes                       │
+└─────────────────────────────────────────────────┘
+                    ↓
+┌─────────────────────────────────────────────────┐
+│  OUTPUT: Master Key = F45A150776E4B1           │
+│          Verified against oracle ✓              │
+└─────────────────────────────────────────────────┘
+```
+
+### Complexity Comparison
+
+| Method | Operations | Time |
+|--------|-----------|------|
+| **Brute Force** | 2^56 ≈ 72,000,000,000,000,000 | Millions of years |
+| **Our Attack** | 50 + 11,200 + 16,000 ≈ 27,250 | ~3 minutes |
+| **Speedup** | **~2,600,000,000,000,000×** | 🚀🚀🚀 |
+
+---
+
+## Final Thoughts
+
+### What Made This Possible?
+
+1. **Mathematical Structure**: DES's Feistel structure and linear operations preserve XOR differences
+2. **S-box Weakness**: Even with custom S-boxes, the structure allows differential analysis
+3. **Short Rounds**: 4 rounds isn't enough to prevent characteristic propagation
+4. **Probability-1 Characteristic**: Our chosen difference propagates deterministically
+
+### Why Real DES (16 rounds) Is Stronger
+
+- 16 rounds cause so much "avalanche" that no practical probability-1 characteristics exist
+- Best known characteristics have very low probabilities (requiring millions of pairs)
+- But differential cryptanalysis still broke real DES faster than brute force!
+
+### The Legacy
+
+This attack technique, invented by Biham and Shamir in 1990, revolutionized cryptography:
+- Led to the retirement of DES
+- Influenced the design of AES
+- Birthed a whole field of cryptanalytic methods
+- Showed that "security by obscurity" (secret S-boxes) doesn't work
+
+**And now you've successfully executed it!** 🎉
+
+---
+
+## Quick Reference
+
+### Key Equations
+```
+Feistel: Ri = Li-1 ⊕ F(Ri-1, Ki)
+XOR: Ri' = Li-1' ⊕ [F(Ri-1, Ki) ⊕ F(Ri-1*, Ki)]
+Round 4: D' = B' ⊕ T'_L
+S-box test: S(input ⊕ K) ⊕ S(input* ⊕ K) = expected_output_xor
+```
+
+### Characteristic Path
+```
+P' = 0x2000000000000000
+  ↓ Round 1
+A' = 0x00000000 (probability 1!)
+  ↓ Round 2
+Only S1 active → B'[S2-S8] = 0
+  ↓ Rounds 3-4
+Exploitable structure in round 4!
+```
+
+### Attack Resources
+- Pairs needed: 20-30
+- Oracle queries: 40-60
+- S-box tests: ~10,000
+- Brute force: ~15,000
+- **Total time: 3-5 minutes**

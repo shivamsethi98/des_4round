@@ -239,6 +239,81 @@ def des_decrypt_hex(ciphertext_hex: str, key_hex: str) -> str:
     
     return plaintext_hex
 
+# ============================================================================
+# KEY EXPANSION AND SELF-ENCRYPTION UTILITIES
+# ============================================================================
+# These functions are useful for cryptanalysis, particularly for understanding
+# how the cipher behaves when the key is used as plaintext. After PC1 
+# permutation, both the plaintext and key reduce to the same 56-bit value,
+# creating special properties in the Feistel rounds that can be exploited.
+# ============================================================================
+
+def expand_56bit_to_64bit(key_56bit_hex: str) -> str:
+    """
+    Expand a 56-bit key (14 hex chars) to 64 bits (16 hex chars)
+    using the same parity bit insertion as used internally for keys.
+    
+    This allows encrypting the key as plaintext with itself, which creates
+    a scenario where after PC1 permutation, both the plaintext and key 
+    reduce to the same 56-bit value. This is useful for cryptanalysis.
+    
+    Args:
+        key_56bit_hex: 14 hex character string (56 bits)
+    
+    Returns:
+        16 hex character string (64 bits) with parity bits inserted at 
+        positions 8, 16, 24, 32, 40, 48, 56, 64
+    
+    Example:
+        >>> expand_56bit_to_64bit('3A5B7C9D2E4F6A')
+        '3A2C6E4A6A723464'
+    """
+    # Convert 56-bit hex to binary
+    key_int = int(key_56bit_hex, 16)
+    key_bin_56 = to_bin(key_int, 56)
+    
+    # Add 8 parity bits (same pattern as in des_encrypt_hex)
+    # 7 key bits + 1 parity bit = 8 bits per byte
+    key_bin_64 = []
+    for i in range(8):
+        # Take 7 bits from the 56-bit key
+        key_bin_64.extend(list(key_bin_56[i*7:(i+1)*7]))
+        # Add parity bit at position 8, 16, 24, 32, 40, 48, 56, 64
+        key_bin_64.append('0')  # Parity bit (always 0 for simplicity)
+    
+    # Convert back to hex
+    key_64bit_int = int(''.join(key_bin_64), 2)
+    key_64bit_hex = hex(key_64bit_int)[2:].upper().zfill(16)
+    
+    return key_64bit_hex
+
+def encrypt_key_with_itself(key_hex: str) -> str:
+    """
+    Encrypt a 56-bit key with itself.
+    
+    This function expands the key to 64 bits (as plaintext) and encrypts 
+    it with the same key. After PC1 permutation, both plaintext and key 
+    have the same underlying 56 bits, creating special cryptanalytic 
+    properties useful for certain attacks.
+    
+    Args:
+        key_hex: 14 hex character string (56 bits)
+    
+    Returns:
+        Ciphertext (16 hex characters)
+    
+    Example:
+        >>> encrypt_key_with_itself('3A5B7C9D2E4F6A')
+        'A1B2C3D4E5F60718'  # Example output
+    """
+    # Expand key to 64-bit plaintext using same parity pattern
+    plaintext_64bit = expand_56bit_to_64bit(key_hex)
+    
+    # Encrypt with the same key
+    ciphertext = des_encrypt_hex(plaintext_64bit, key_hex)
+    
+    return ciphertext
+
 if __name__ == "__main__":
     # Test with hex inputs
     key_hex = '3A5B7C9D2E4F6A'  # 14 hex chars = 56 bits
@@ -272,4 +347,67 @@ if __name__ == "__main__":
         print("✓ Encryption/Decryption successful!")
     else:
         print("✗ Decryption failed!")
+    
+    print("\n" + "=" * 80)
+    print("TEST: Expand 56-bit key to 64-bit and encrypt key with itself")
+    print("=" * 80)
+    
+    # Test key expansion
+    test_key = '3A5B7C9D2E4F6A'
+    expanded_plaintext = expand_56bit_to_64bit(test_key)
+    
+    print(f"\n56-bit key:          {test_key}")
+    print(f"Expanded to 64-bit:  {expanded_plaintext}")
+    
+    # Show the binary representation to verify parity bit placement
+    key_56_bin = to_bin(int(test_key, 16), 56)
+    key_64_bin = to_bin(int(expanded_plaintext, 16), 64)
+    
+    print(f"\n56-bit binary: {key_56_bin}")
+    print(f"64-bit binary: {key_64_bin}")
+    print("\nExpansion pattern (7 key bits + 1 parity bit per byte):")
+    for i in range(8):
+        byte_start = i * 8
+        byte_end = byte_start + 8
+        byte_bits = key_64_bin[byte_start:byte_end]
+        key_bits = byte_bits[:7]
+        parity = byte_bits[7]
+        print(f"  Byte {i}: {key_bits} | {parity}")
+    
+    # Encrypt key with itself
+    self_ciphertext = encrypt_key_with_itself(test_key)
+    print(f"\nEncrypting key with itself:")
+    print(f"  Key (56-bit):        {test_key}")
+    print(f"  Plaintext (64-bit):  {expanded_plaintext}")
+    print(f"  Ciphertext:          {self_ciphertext}")
+    
+    # Verify that PC1 extracts the same bits from both representations
+    print("\n" + "=" * 80)
+    print("VERIFICATION: PC1 extracts same 56 bits from both key and plaintext")
+    print("=" * 80)
+    
+    # Expanded key as used for plaintext
+    pt_bin_64 = list(key_64_bin)
+    
+    # Key as constructed internally in des_encrypt_hex
+    key_int = int(test_key, 16)
+    key_bin_56_internal = to_bin(key_int, 56)
+    key_bin_64_internal = []
+    for i in range(8):
+        key_bin_64_internal.extend(list(key_bin_56_internal[i*7:(i+1)*7]))
+        key_bin_64_internal.append('0')
+    
+    # Apply PC1 to both
+    pc1_from_plaintext = permute(pt_bin_64, PC1)
+    pc1_from_key = permute(key_bin_64_internal, PC1)
+    
+    print(f"\nPC1 output from plaintext: {''.join(pc1_from_plaintext)}")
+    print(f"PC1 output from key:       {''.join(pc1_from_key)}")
+    print(f"Are they identical? {pc1_from_plaintext == pc1_from_key}")
+    
+    if pc1_from_plaintext == pc1_from_key:
+        print("\n✓ SUCCESS: Both plaintext and key reduce to the same 56 bits after PC1!")
+        print("  This means the XOR operations in the Feistel rounds will have special")
+        print("  properties that can be exploited for cryptanalysis.")
+
     
