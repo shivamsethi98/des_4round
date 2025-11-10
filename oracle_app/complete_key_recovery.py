@@ -14,7 +14,7 @@ from itertools import product
 
 # Oracle Configuration
 BASE_URL = "https://des-oracle.bombaykettle.org"
-ROLL_NUMBER = "cs24mtech12001"
+ROLL_NUMBER = "cs25resch11007"
 CF_CLIENT_ID = 'a1f53e3bb27056c0899ea0f905870436.access'
 CF_CLIENT_SECRET = '2487d833bf7c03af6d3ab6fcb7c518aa66a4a09e90da595378451537fd89ab9b'
 

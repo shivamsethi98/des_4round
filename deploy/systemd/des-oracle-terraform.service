@@ -1,0 +1,28 @@
+[Unit]
+Description=DES Oracle Terraform Docker Deployment
+After=docker.service network-online.target
+Requires=docker.service
+PartOf=docker.service
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+WorkingDirectory=/home/quanta/fast_ssd/codebases/des_4round
+User=quanta
+Group=quanta
+
+# Ensure containers are running
+ExecStart=/usr/bin/terraform apply -auto-approve
+
+# Clean up on stop (optional - comment out if you want containers to persist)
+# ExecStop=/usr/bin/terraform destroy -auto-approve
+
+# Alternative: just stop containers but keep them
+ExecStop=/usr/bin/docker stop $(docker ps -a -q --filter "label=com.docker.compose.project=des_4round" 2>/dev/null || echo "")
+
+# Restart policy
+Restart=on-failure
+RestartSec=10
+
+[Install]
+WantedBy=multi-user.target

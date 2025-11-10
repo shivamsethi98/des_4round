@@ -52,6 +52,26 @@ resource "docker_container" "traefik" {
   }
 }
 
+# Redis container for global rate limiting
+resource "docker_container" "redis" {
+  name    = "redis"
+  image   = "redis:7-alpine"
+  restart = "always"
+  
+  networks_advanced {
+    name = docker_network.oracle_net.name
+  }
+  
+  # Persist data to disk (optional but recommended)
+  volumes {
+    host_path      = "${path.cwd}/redis-data"
+    container_path = "/data"
+  }
+  
+  # Enable append-only file for persistence
+  command = ["redis-server", "--appendonly", "yes"]
+}
+
 # Landing page container (no ORACLE_KEY set)
 resource "docker_container" "landing_page" {
   name    = "oracle-landing"
@@ -62,7 +82,7 @@ resource "docker_container" "landing_page" {
   }
 
   # No ORACLE_KEY environment variable - will show landing page
-  env = []
+  env = ["REDIS_HOST=redis"]
 
   labels {
     label = "traefik.enable"
@@ -102,9 +122,10 @@ resource "docker_container" "student_oracles" {
     name = docker_network.oracle_net.name
   }
 
-  # Inject the unique key (this is unchanged)
+  # Inject the unique key and Redis host
   env = [
-    "ORACLE_KEY=${each.value.key}"
+    "ORACLE_KEY=${each.value.key}",
+    "REDIS_HOST=redis"
   ]
 
   # --- ALL LABELS ARE UPDATED FOR PATH-BASED ROUTING ---

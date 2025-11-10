@@ -2,11 +2,16 @@ from __future__ import annotations
 
 import hashlib
 import logging
-from typing import Final, Dict, Any
+import os
+import json
+from typing import Final, Dict, Any, Optional
 
-from fastapi import FastAPI, Form, HTTPException, Request
+from fastapi import FastAPI, Form, HTTPException, Request, Header
 from fastapi.responses import HTMLResponse, RedirectResponse
 from pydantic import BaseModel, Field, validator
+import redis
+import jwt
+import requests
 
 # --- Import modules from the same package ---
 try:
@@ -39,6 +44,224 @@ else:
 app = FastAPI(title="4-Round DES Web Oracle (with API)", version="0.3.1", docs_url=None, redoc_url=None)
 settings: Settings | None = None
 PLAINTEXT_LEN: Final[int] = 16
+
+# --- Redis Configuration ---
+REDIS_HOST = os.environ.get("REDIS_HOST", "redis")
+REDIS_PORT = int(os.environ.get("REDIS_PORT", "6379"))
+RATE_LIMIT_PER_DAY = 256
+RATE_LIMIT_WINDOW = 86400  # 24 hours in seconds
+
+# --- Cloudflare Access Configuration ---
+CF_TEAM_DOMAIN = os.environ.get("CF_TEAM_DOMAIN", "https://bombay-kettle.cloudflareaccess.com")
+CF_CERTS_URL = f"{CF_TEAM_DOMAIN}/cdn-cgi/access/certs"
+
+# Initialize Redis client
+redis_client: Optional[redis.Redis] = None
+
+# Cache for CF public keys
+cf_public_keys: Optional[list] = None
+cf_keys_last_fetch: float = 0
+CF_KEYS_CACHE_TTL = 3600  # Cache keys for 1 hour
+
+def get_redis_client() -> Optional[redis.Redis]:
+    """Get or create Redis client."""
+    global redis_client
+    if redis_client is None:
+        try:
+            redis_client = redis.Redis(
+                host=REDIS_HOST,
+                port=REDIS_PORT,
+                decode_responses=True,
+                socket_connect_timeout=2,
+                socket_timeout=2
+            )
+            # Test connection
+            redis_client.ping()
+            logger.info(f"Connected to Redis at {REDIS_HOST}:{REDIS_PORT}")
+        except Exception as e:
+            logger.error(f"Failed to connect to Redis: {e}")
+            redis_client = None
+    return redis_client
+
+
+def get_cf_public_keys() -> list:
+    """
+    Get Cloudflare Access public keys for JWT verification.
+    Caches keys for CF_KEYS_CACHE_TTL seconds.
+    """
+    global cf_public_keys, cf_keys_last_fetch
+    import time
+    
+    current_time = time.time()
+    
+    # Return cached keys if still valid
+    if cf_public_keys and (current_time - cf_keys_last_fetch) < CF_KEYS_CACHE_TTL:
+        return cf_public_keys
+    
+    try:
+        response = requests.get(CF_CERTS_URL, timeout=5)
+        response.raise_for_status()
+        jwk_set = response.json()
+        
+        public_keys = []
+        for key_dict in jwk_set.get('keys', []):
+            try:
+                public_key = jwt.algorithms.RSAAlgorithm.from_jwk(json.dumps(key_dict))
+                public_keys.append(public_key)
+            except Exception as e:
+                logger.error(f"Failed to parse JWK: {e}")
+                continue
+        
+        if public_keys:
+            cf_public_keys = public_keys
+            cf_keys_last_fetch = current_time
+            logger.info(f"Fetched {len(public_keys)} CF public keys")
+        
+        return public_keys
+        
+    except Exception as e:
+        logger.error(f"Failed to fetch CF public keys: {e}")
+        # Return cached keys if available, even if expired
+        return cf_public_keys if cf_public_keys else []
+
+
+def extract_client_id_from_jwt(token: str) -> Optional[str]:
+    """
+    Extract the Client ID from Cloudflare Access JWT.
+    For service tokens, this is in the 'common_name' field.
+    For user tokens, this could be in 'email' or 'sub' field.
+    
+    Returns the client identifier or None if extraction fails.
+    """
+    if not token:
+        return None
+    
+    try:
+        # First, try to decode without verification to check token structure
+        # This is just to extract the client_id, full verification can be added later
+        unverified_payload = jwt.decode(token, options={"verify_signature": False})
+        
+        # For service tokens, use common_name
+        if 'common_name' in unverified_payload:
+            client_id = unverified_payload['common_name']
+            logger.debug(f"Extracted service token client_id: {client_id[:20]}...")
+            return client_id
+        
+        # For user tokens, use email or sub as identifier
+        if 'email' in unverified_payload:
+            client_id = unverified_payload['email']
+            logger.debug(f"Extracted user email: {client_id}")
+            return client_id
+        
+        if 'sub' in unverified_payload:
+            client_id = unverified_payload['sub']
+            logger.debug(f"Extracted user sub: {client_id[:20]}...")
+            return client_id
+        
+        logger.warning(f"No client identifier found in JWT payload: {list(unverified_payload.keys())}")
+        return None
+        
+    except jwt.DecodeError as e:
+        logger.error(f"Failed to decode JWT: {e}")
+        return None
+    except Exception as e:
+        logger.error(f"Unexpected error extracting client ID: {e}")
+        return None
+
+
+def verify_cf_jwt(token: str) -> Optional[dict]:
+    """
+    Verify Cloudflare Access JWT and return payload.
+    Returns None if verification fails.
+    """
+    if not token:
+        return None
+    
+    keys = get_cf_public_keys()
+    if not keys:
+        logger.warning("No CF public keys available for JWT verification")
+        # For now, proceed without verification (fail open)
+        # In production, you might want to fail closed
+        try:
+            return jwt.decode(token, options={"verify_signature": False})
+        except:
+            return None
+    
+    # Try each key until one works (handles key rotation)
+    for key in keys:
+        try:
+            payload = jwt.decode(
+                token,
+                key=key,
+                algorithms=['RS256'],
+                options={
+                    "verify_signature": True,
+                    "verify_exp": True,
+                    "verify_iat": True,
+                }
+            )
+            return payload
+        except jwt.ExpiredSignatureError:
+            logger.warning("JWT has expired")
+            return None
+        except jwt.InvalidTokenError:
+            # Try next key
+            continue
+        except Exception as e:
+            logger.error(f"JWT verification error: {e}")
+            continue
+    
+    logger.warning("JWT verification failed with all available keys")
+    return None
+
+
+def check_rate_limit(client_id: str) -> tuple[bool, int]:
+    """
+    Check if client has exceeded rate limit.
+    
+    Args:
+        client_id: Cloudflare Access Client ID
+    
+    Returns:
+        (allowed: bool, remaining: int)
+    """
+    r = get_redis_client()
+    
+    if r is None:
+        # Redis unavailable - fail open (allow request) or fail closed (deny)?
+        # For assignment: fail open (allow) to not block students if Redis is down
+        logger.warning(f"Redis unavailable - allowing request for {client_id[:20]}...")
+        return True, RATE_LIMIT_PER_DAY
+    
+    key = f"ratelimit:{client_id}"
+    
+    try:
+        current = r.get(key)
+        
+        if current is None:
+            # First request in this window
+            r.setex(key, RATE_LIMIT_WINDOW, 1)
+            remaining = RATE_LIMIT_PER_DAY - 1
+            logger.info(f"Rate limit initialized for {client_id[:20]}... (1/{RATE_LIMIT_PER_DAY})")
+            return True, remaining
+        
+        count = int(current)
+        
+        if count >= RATE_LIMIT_PER_DAY:
+            # Limit exceeded
+            logger.warning(f"Rate limit exceeded for {client_id[:20]}... ({count}/{RATE_LIMIT_PER_DAY})")
+            return False, 0
+        
+        # Increment counter (atomic)
+        new_count = r.incr(key)
+        remaining = RATE_LIMIT_PER_DAY - new_count
+        
+        return True, remaining
+        
+    except redis.RedisError as e:
+        logger.error(f"Redis error during rate limit check: {e}")
+        # Fail open
+        return True, RATE_LIMIT_PER_DAY
 
 # --- Pydantic Model ---
 class EncryptRequest(BaseModel):
@@ -209,21 +432,59 @@ def handle_form(request: Request, plaintext: str = Form(None), roll_number: str 
         encryption_error_message = '<div class="message error">Encryption failed due to an internal error.</div>'
         return render_form(message=encryption_error_message, plaintext=pt_clean)
 
-# --- JSON API Endpoint ---
+# --- JSON API Endpoint with Rate Limiting ---
 @app.post("/api/encrypt", response_model=Dict[str, str])
-async def api_encrypt(request_data: EncryptRequest) -> Dict[str, str]:
+async def api_encrypt(
+    request_data: EncryptRequest,
+    cf_access_jwt_assertion: Optional[str] = Header(None, alias="Cf-Access-Jwt-Assertion")
+) -> Dict[str, str]:
     if settings is None:
         logger.error("API request received but oracle settings not loaded.")
         raise HTTPException(status_code=503, detail="Oracle service unavailable due to configuration error.")
+
+    # Extract client ID from Cloudflare Access JWT
+    client_id = None
+    if cf_access_jwt_assertion:
+        client_id = extract_client_id_from_jwt(cf_access_jwt_assertion)
+        
+        if client_id:
+            # Rate limiting check
+            allowed, remaining = check_rate_limit(client_id)
+            
+            if not allowed:
+                logger.warning(f"Rate limit exceeded for client {client_id[:20]}...")
+                raise HTTPException(
+                    status_code=429,
+                    detail=f"Rate limit exceeded. You have used all {RATE_LIMIT_PER_DAY} queries for today. Try again in 24 hours.",
+                    headers={
+                        "X-RateLimit-Limit": str(RATE_LIMIT_PER_DAY),
+                        "X-RateLimit-Remaining": "0",
+                        "Retry-After": "86400"
+                    }
+                )
+        else:
+            logger.warning("Could not extract client ID from JWT - allowing request")
+            remaining = RATE_LIMIT_PER_DAY
+    else:
+        # No JWT header (direct access without Cloudflare)
+        logger.warning("API request without Cf-Access-Jwt-Assertion header - allowing for compatibility")
+        remaining = RATE_LIMIT_PER_DAY
 
     plaintext_hex = request_data.plaintext # Already validated by Pydantic
 
     try:
         ciphertext = custom_DES.des_encrypt_hex(plaintext_hex, settings.oracle_key)
-        # Log API request
+        # Log API request with client info
         pt_hash = hashlib.sha256(bytes.fromhex(plaintext_hex)).hexdigest()[:10]
-        logger.info(f"API Request - PT Hash: {pt_hash}, CT: {ciphertext}")
-        return {"ciphertext": ciphertext}
+        client_short = client_id[:20] if client_id else "DIRECT"
+        logger.info(f"API Request - Client: {client_short}, PT Hash: {pt_hash}, CT: {ciphertext}, Remaining: {remaining}")
+        
+        return {
+            "plaintext": plaintext_hex,
+            "ciphertext": ciphertext,
+            "queries_remaining": str(remaining),
+            "rate_limit": str(RATE_LIMIT_PER_DAY)
+        }
     except ValueError as ve:
         logger.warning(f"API Bad Input (post-validation?): {plaintext_hex} - Error: {ve}")
         raise HTTPException(status_code=400, detail=f"Invalid input format: {ve}")

@@ -1,0 +1,60 @@
+# Sensitive credentials
+student_cf_credentials.json
+email_sent_log.json
+.env
+
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+*.so
+.Python
+env/
+venv/
+des_oracle_env/
+*.egg-info/
+dist/
+build/
+.env.example
+./branch_deploy.sh
+
+# IDEs
+.vscode/
+.idea/
+*.swp
+*.swo
+
+# Testing
+test_*.py
+*.log
+.pytest_cache/
+
+# Documentation (keep README.md only)
+LOCAL_TESTING.md
+DEPLOYMENT_PLAN.md
+CLOUDFLARE_SETUP.md
+
+# Scripts (not needed in production)
+deploy_to_droplet.sh
+prepare_deployment.sh
+manage_cf_tokens.py
+send_student_credentials.py
+update_cf_policy.py
+
+# Terraform
+.terraform/
+*.tfstate
+*.tfstate.backup
+terraform.tfvars
+students.auto.tfvars.json
+
+# Redis data
+redis-data/
+
+# Backup files
+*.bak
+*.backup
+.DS_Store
+branch_deploy.sh
+oracle_app/complete_key_recovery.py
+oracle_app/complete_key_recovery.py
